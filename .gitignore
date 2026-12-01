@@ -10,3 +10,9 @@ reports/
 # logs du serveur et du cron
 *.log
 uvicorn.log
+mlflow.db
+mlruns/
+mlartifacts/
+mlflow.db
+mlruns/
+mlartifacts/

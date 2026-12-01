@@ -16,6 +16,7 @@ Contenu :
                     explain_shap
   6. Persistance  : save_model, load_model, save_preprocessor
   7. Prédiction   : predict (utilisée par l'API FastAPI, app.py)
+  8. MLflow       : setup_mlflow, log_to_mlflow (suivi des expériences)
 """
 
 import os
@@ -23,6 +24,8 @@ import time
 
 import joblib
 import matplotlib
+import mlflow
+import mlflow.sklearn
 
 matplotlib.use("Agg")  # pas d'affichage : les figures sont enregistrées en PNG
 import matplotlib.pyplot as plt
@@ -47,6 +50,12 @@ from xgboost import XGBClassifier
 
 RANDOM_STATE = 100
 REPORTS_DIR = "reports"
+
+# Configuration MLflow (Atelier 5) : base SQLite dans le dossier du projet
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+MLFLOW_TRACKING_URI = "sqlite:///" + os.path.join(BASE_DIR, "mlflow.db")
+MLFLOW_EXPERIMENT = "readmission-diabete"
+MLFLOW_MODEL_NAME = "readmission-xgboost"
 
 # Colonnes supprimées dans le notebook (> 39 % de valeurs manquantes)
 COLS_TO_DROP = [
@@ -650,8 +659,7 @@ PREPROCESSOR_PATH = "preprocessor.joblib"
 
 
 def save_preprocessor(data_path, path=PREPROCESSOR_PATH):
-    """Sauvegarde les LabelEncoder, le scaler et l'ordre des colonnes
-    (mêmes transformations que lors de l'entraînement)."""
+    """Sauvegarde les LabelEncoder, le scaler et l'ordre des colonnes."""
     df, label_encoders = clean_data(load_data(data_path))
     _, _, _, _, scaler = prepare_data(data_path)
     columns = list(df.drop(columns=ID_COLS + ["readmitted"], errors="ignore").columns)
@@ -661,19 +669,13 @@ def save_preprocessor(data_path, path=PREPROCESSOR_PATH):
     print(f"Préprocesseur sauvegardé : {path}")
 
 
-# --------------------------------------------------------------------------
-# 7. Prédiction (Atelier 4 : exposée via FastAPI dans app.py)
-# --------------------------------------------------------------------------
 def predict(model, preprocessor, features, threshold=0.5):
     """Prédit la réadmission d'un patient.
 
     Args:
         features (dict): caractéristiques du patient (colonnes brutes du CSV)
-        threshold (float): seuil de décision
     Returns:
         dict: prédiction (0/1) et probabilité de réadmission
-    Raises:
-        ValueError: colonne manquante ou valeur inconnue
     """
     columns = preprocessor["columns"]
     missing = [c for c in columns if c not in features]
@@ -692,3 +694,68 @@ def predict(model, preprocessor, features, threshold=0.5):
     X = pd.DataFrame(preprocessor["scaler"].transform(df), columns=columns)
     proba = float(model.predict_proba(X)[0, 1])
     return {"prediction": int(proba >= threshold), "probabilite": round(proba, 4)}
+
+
+# --------------------------------------------------------------------------
+# 8. MLflow : suivi des expériences (Atelier 5)
+# --------------------------------------------------------------------------
+def setup_mlflow(tracking_uri=MLFLOW_TRACKING_URI, experiment=MLFLOW_EXPERIMENT):
+    """Configure MLflow : base de suivi (SQLite) et nom de l'expérience."""
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_experiment(experiment)
+
+
+def log_to_mlflow(
+    model,
+    X_train,
+    model_type="xgboost",
+    params=None,
+    metrics=None,
+    artifacts=None,
+    run_name=None,
+):
+    """Enregistre une exécution dans MLflow.
+
+    Args:
+        model: modèle entraîné
+        X_train (DataFrame): données d'entraînement (exemple d'entrée du modèle)
+        model_type (str): 'xgboost' ou 'stacking'
+        params (dict): hyperparamètres (défaut : BEST_XGB_PARAMS pour XGBoost)
+        metrics (dict): métriques (accuracy, roc_auc, ...)
+        artifacts (list): fichiers ou dossiers à joindre (figures, préprocesseur)
+        run_name (str): nom de l'exécution dans l'interface
+    Returns:
+        str: identifiant de l'exécution (run_id)
+    """
+    setup_mlflow()
+    with mlflow.start_run(run_name=run_name or model_type) as run:
+        # 1. Paramètres
+        mlflow.log_param("model_type", model_type)
+        mlflow.log_param("n_train", len(X_train))
+        mlflow.log_param("n_features", X_train.shape[1])
+        if model_type == "xgboost":
+            mlflow.log_params(params or BEST_XGB_PARAMS)
+
+        # 2. Métriques
+        for name, value in (metrics or {}).items():
+            if isinstance(value, (int, float, np.integer, np.floating)):
+                mlflow.log_metric(name, float(value))
+
+        # 3. Artefacts (figures, préprocesseur...)
+        for path in artifacts or []:
+            if os.path.isdir(path):
+                mlflow.log_artifacts(path, artifact_path=os.path.basename(path))
+            elif os.path.isfile(path):
+                mlflow.log_artifact(path)
+
+        # 4. Modèle (enregistré aussi dans l'onglet "Models")
+        # cloudpickle : compatible XGBoost et stacking (skops les refuse)
+        mlflow.sklearn.log_model(
+            model,
+            name="model",
+            serialization_format="cloudpickle",
+            input_example=X_train.head(5),
+            registered_model_name=MLFLOW_MODEL_NAME,
+        )
+        print(f"Exécution MLflow enregistrée : run_id = {run.info.run_id}")
+        return run.info.run_id

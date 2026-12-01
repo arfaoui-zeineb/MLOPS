@@ -33,7 +33,13 @@ from main import (
     save_model,
     train_model,
 )
-from model_pipeline import save_preprocessor
+from model_pipeline import (
+    REPORTS_DIR,
+    log_to_mlflow,
+    plot_confusion_matrix,
+    plot_roc_curve,
+    save_preprocessor,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_PATH = BASE_DIR / "diabetic_data.csv"
@@ -45,6 +51,10 @@ PREPROCESSOR_PATH = BASE_DIR / "preprocessor.joblib"
 # 0.0.0.0 : API accessible depuis Windows (hors de WSL)
 API_HOST = "0.0.0.0"  # nosec B104
 API_PORT = 8000
+
+# Interface MLflow (Atelier 5) : même base SQLite que model_pipeline.py
+MLFLOW_DB = "sqlite:///mlflow.db"
+MLFLOW_PORT = 5000
 
 # Les étapes de qualité et de sécurité ne ciblent que les fichiers du projet
 PROJECT_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py", "app.py"]
@@ -174,6 +184,41 @@ def predict(model, X, n=5):
     return preds.tolist()
 
 
+@task(name="Suivi MLflow", cache_policy=NO_CACHE)
+def track_mlflow(
+    model, X_train, model_type="xgboost", metrics=None, X_test=None, y_test=None
+):
+    """Enregistre paramètres, métriques, figures et modèle dans MLflow."""
+    artifacts = [str(PREPROCESSOR_PATH)]
+    if X_test is not None:
+        plot_confusion_matrix(model, X_test, y_test)
+        plot_roc_curve(model, X_test, y_test)
+        artifacts.append(str(BASE_DIR / REPORTS_DIR))
+    return log_to_mlflow(
+        model,
+        X_train,
+        model_type=model_type,
+        metrics=metrics,
+        artifacts=artifacts,
+    )
+
+
+@task(name="Lancement de l'interface MLflow")
+def run_mlflow_ui(host=API_HOST, port=MLFLOW_PORT):
+    """Démarre l'interface web MLflow ; Ctrl+C pour l'arrêter."""
+    print(f"Interface MLflow : http://127.0.0.1:{port}")
+    _run(
+        "mlflow",
+        "ui",
+        "--backend-store-uri",
+        MLFLOW_DB,
+        "--host",
+        host,
+        "--port",
+        str(port),
+    )
+
+
 @task(name="Lancement de l'API FastAPI")
 def run_api(host=API_HOST, port=API_PORT):
     """Démarre l'API REST (app.py) avec uvicorn ; Ctrl+C pour l'arrêter."""
@@ -223,6 +268,7 @@ def train_flow(model_type="xgboost"):
     X_train, _, y_train, _, scaler = prepare()
     model = train(X_train, y_train, model_type)
     save(model, scaler)
+    track_mlflow(model, X_train, model_type)
 
 
 @flow(name="evaluate", log_prints=True)
@@ -244,8 +290,15 @@ def all_flow(model_type="xgboost", threshold=0.5):
     save(model, scaler)
     metrics = evaluate(model, X_test, y_test, threshold)
     predict(model, X_test)
+    track_mlflow(model, X_train, model_type, metrics, X_test, y_test)
     push_project()
     return metrics
+
+
+@flow(name="mlflow", log_prints=True)
+def mlflow_flow():
+    """Lance l'interface MLflow (Atelier 5)."""
+    run_mlflow_ui()
 
 
 @flow(name="api", log_prints=True)
@@ -264,6 +317,7 @@ FLOWS = {
     "evaluate": evaluate_flow,
     "all": all_flow,
     "api": api_flow,
+    "mlflow": mlflow_flow,
 }
 
 if __name__ == "__main__":
