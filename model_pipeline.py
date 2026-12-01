@@ -14,7 +14,8 @@ Contenu :
   5. Évaluation   : evaluate_model, plot_confusion_matrix, plot_roc_curve,
                     plot_threshold_analysis, plot_feature_importance,
                     explain_shap
-  6. Persistance  : save_model, load_model
+  6. Persistance  : save_model, load_model, save_preprocessor
+  7. Prédiction   : predict (utilisée par l'API FastAPI, app.py)
 """
 
 import os
@@ -643,3 +644,51 @@ def save_model(model, path="model.joblib"):
 def load_model(path="model.joblib"):
     """Charge un modèle sauvegardé avec joblib."""
     return joblib.load(path)
+
+
+PREPROCESSOR_PATH = "preprocessor.joblib"
+
+
+def save_preprocessor(data_path, path=PREPROCESSOR_PATH):
+    """Sauvegarde les LabelEncoder, le scaler et l'ordre des colonnes
+    (mêmes transformations que lors de l'entraînement)."""
+    df, label_encoders = clean_data(load_data(data_path))
+    _, _, _, _, scaler = prepare_data(data_path)
+    columns = list(df.drop(columns=ID_COLS + ["readmitted"], errors="ignore").columns)
+    joblib.dump(
+        {"label_encoders": label_encoders, "scaler": scaler, "columns": columns}, path
+    )
+    print(f"Préprocesseur sauvegardé : {path}")
+
+
+# --------------------------------------------------------------------------
+# 7. Prédiction (Atelier 4 : exposée via FastAPI dans app.py)
+# --------------------------------------------------------------------------
+def predict(model, preprocessor, features, threshold=0.5):
+    """Prédit la réadmission d'un patient.
+
+    Args:
+        features (dict): caractéristiques du patient (colonnes brutes du CSV)
+        threshold (float): seuil de décision
+    Returns:
+        dict: prédiction (0/1) et probabilité de réadmission
+    Raises:
+        ValueError: colonne manquante ou valeur inconnue
+    """
+    columns = preprocessor["columns"]
+    missing = [c for c in columns if c not in features]
+    if missing:
+        raise ValueError(f"Colonnes manquantes : {missing}")
+
+    df = pd.DataFrame([features])[columns].copy()
+    for col, le in preprocessor["label_encoders"].items():
+        if col in df.columns:
+            values = df[col].astype(str)
+            unknown = set(values) - set(le.classes_)
+            if unknown:
+                raise ValueError(f"Valeur inconnue pour {col} : {unknown}")
+            df[col] = le.transform(values)
+
+    X = pd.DataFrame(preprocessor["scaler"].transform(df), columns=columns)
+    proba = float(model.predict_proba(X)[0, 1])
+    return {"prediction": int(proba >= threshold), "probabilite": round(proba, 4)}

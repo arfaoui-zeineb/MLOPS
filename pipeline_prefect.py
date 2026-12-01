@@ -9,6 +9,7 @@ Flows disponibles :
     python pipeline_prefect.py --flow train      # préparation + entraînement
     python pipeline_prefect.py --flow evaluate   # chargement + évaluation
     python pipeline_prefect.py --flow all        # pull + code + modèle + push
+    python pipeline_prefect.py --flow api        # lancement de l'API FastAPI
 
 Le push automatique n'a lieu qu'après la réussite des tests.
 """
@@ -32,14 +33,21 @@ from main import (
     save_model,
     train_model,
 )
+from model_pipeline import save_preprocessor
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_PATH = BASE_DIR / "diabetic_data.csv"
 MODEL_PATH = BASE_DIR / "model.joblib"
 SCALER_PATH = BASE_DIR / "scaler.joblib"
+PREPROCESSOR_PATH = BASE_DIR / "preprocessor.joblib"
+
+# API FastAPI (Atelier 4)
+# 0.0.0.0 : API accessible depuis Windows (hors de WSL)
+API_HOST = "0.0.0.0"  # nosec B104
+API_PORT = 8000
 
 # Les étapes de qualité et de sécurité ne ciblent que les fichiers du projet
-PROJECT_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py"]
+PROJECT_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py", "app.py"]
 TEST_FILES = ["test_model_pipeline.py"]
 
 
@@ -144,6 +152,8 @@ def train(X_train, y_train, model_type="xgboost"):
 def save(model, scaler):
     save_model(model, str(MODEL_PATH))
     save_model(scaler, str(SCALER_PATH))
+    # encodeurs + scaler + colonnes utilisés par l'API (app.py)
+    save_preprocessor(str(DATA_PATH), str(PREPROCESSOR_PATH))
 
 
 @task(name="Chargement du modèle")
@@ -162,6 +172,21 @@ def predict(model, X, n=5):
     preds = model.predict(X.head(n))
     print(f"Prédictions sur {n} patients :", preds.tolist())
     return preds.tolist()
+
+
+@task(name="Lancement de l'API FastAPI")
+def run_api(host=API_HOST, port=API_PORT):
+    """Démarre l'API REST (app.py) avec uvicorn ; Ctrl+C pour l'arrêter."""
+    print(f"Documentation Swagger : http://127.0.0.1:{port}/docs")
+    _run(
+        "uvicorn",
+        "app:app",
+        "--reload",
+        "--host",
+        host,
+        "--port",
+        str(port),
+    )
 
 
 # --------------------------------------------------------------------------
@@ -223,6 +248,12 @@ def all_flow(model_type="xgboost", threshold=0.5):
     return metrics
 
 
+@flow(name="api", log_prints=True)
+def api_flow():
+    """Expose la fonction predict() via FastAPI (Atelier 4)."""
+    run_api()
+
+
 FLOWS = {
     "git": git_flow,
     "push": push_flow,
@@ -232,6 +263,7 @@ FLOWS = {
     "entrainement": train_flow,
     "evaluate": evaluate_flow,
     "all": all_flow,
+    "api": api_flow,
 }
 
 if __name__ == "__main__":

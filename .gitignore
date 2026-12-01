@@ -9,3 +9,4 @@ reports/
 
 # logs du serveur et du cron
 *.log
+uvicorn.log
